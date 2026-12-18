@@ -29,7 +29,9 @@ jobs:
           id=$(docker run -d --read-only --cap-drop ALL --security-opt no-new-privileges \
             --cpus 1 --memory 256m --pids-limit 128 -p 127.0.0.1:8080:8080 hues:ci)
           trap 'docker logs "$id"; docker rm -f "$id"' EXIT
-          curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:8080/ > /tmp/selector.html
+          # Docker can reset connections while the app is still loading packs.
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 30 \
+            --max-time 5 -o /tmp/selector.html http://127.0.0.1:8080/
           grep -q 'Defaults_v5.0' /tmp/selector.html
           test "$(grep -c 'type="checkbox"' /tmp/selector.html)" = "$(wc -l < respacks.sha256)"
       - name: Publish tag to GHCR
