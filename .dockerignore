@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!go.mod
+!*.go
+!assets/
+!assets/**
+!respacks.sha256

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -39,21 +40,21 @@ type Respack struct {
 			FullName      string `xml:"fullname,omitempty"`
 			CenterPixel   *int   `xml:"centerPixel,omitempty"`
 			Align         string `xml:"align,omitempty"`
-			FrameDuration *int   `xml:"frameDuration,omitempty"`
+			FrameDuration string `xml:"frameDuration,omitempty"`
 			BeatsPerAnim  *int   `xml:"beatsPerAnim,omitempty"`
 		} `xml:"image"`
 	}
 	Songs struct {
 		XMLName xml.Name `xml:"songs"`
 		Song    []struct {
-			URI           string `xml:"-"`
-			Name          string `xml:"name,attr"`
-			Title         string `xml:"title,omitempty"`
-			Rhythm        string `xml:"rythm,omitempty"`
-			BuildupURI    string `xml:"-"`
-			Buildup       string `xml:"buildup,omitempty"`
-			BuildupRhythm string `xml:"buildupRhythm,omitempty"`
-			CharsPerBeat  *int   `xml:"charsPerBeat,omitempty"`
+			URI           string   `xml:"-"`
+			Name          string   `xml:"name,attr"`
+			Title         string   `xml:"title,omitempty"`
+			Rhythm        string   `xml:"rythm,omitempty"`
+			BuildupURI    string   `xml:"-"`
+			Buildup       string   `xml:"buildup,omitempty"`
+			BuildupRhythm string   `xml:"buildupRhythm,omitempty"`
+			CharsPerBeat  *float64 `xml:"charsPerBeat,omitempty"`
 		} `xml:"song"`
 	}
 	Hues struct {
@@ -75,8 +76,8 @@ func LoadRespackZIP(filename string) (rp *Respack, err error) {
 	}
 
 	defer func() {
-		if err != nil && rp != nil && rp.closer != nil {
-			rp.closer.Close()
+		if err != nil {
+			r.Close()
 		}
 	}()
 
@@ -98,7 +99,6 @@ func LoadRespackZIP(filename string) (rp *Respack, err error) {
 			}
 		} else {
 			basename := filepath.Base(f.Name)
-			f := f
 			rp.fileHandlers[basename] = func() (fs.File, error) {
 				return newFileWrapper(f)
 			}
@@ -168,11 +168,25 @@ func (rp *Respack) loadFSXML(root fs.FS, path string) error {
 	return rp.unmarshal(f)
 }
 
+// Legacy packs contain bare ampersands in titles and URLs. Preserve valid
+// XML references and serve the same repaired metadata to the browser.
+var xmlReference = regexp.MustCompile(`&((amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)?`)
+
 func (rp *Respack) unmarshal(r io.Reader) error {
-	content, err := io.ReadAll(r)
+	const maxXML = 4 << 20
+	content, err := io.ReadAll(io.LimitReader(r, maxXML+1))
+	if len(content) > maxXML {
+		return fmt.Errorf("respack XML exceeds %d bytes", maxXML)
+	}
 	if err != nil {
 		return err
 	}
+	content = xmlReference.ReplaceAllFunc(content, func(ref []byte) []byte {
+		if len(ref) == 1 {
+			return []byte("&amp;")
+		}
+		return ref
+	})
 	xmltype, err := detectXMLType(content)
 	if err != nil {
 		return err

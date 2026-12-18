@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 func listRespacks(respackDir string) ([]string, error) {
@@ -22,7 +23,7 @@ func listRespacks(respackDir string) ([]string, error) {
 		return nil, err
 	}
 	for _, fileInfo := range fileInfos {
-		if !fileInfo.IsDir() && strings.HasSuffix(fileInfo.Name(), ".zip") {
+		if fileInfo.Mode().IsRegular() && strings.HasSuffix(fileInfo.Name(), ".zip") {
 			name := fileInfo.Name()
 			respacks = append(respacks, strings.TrimSuffix(name, ".zip"))
 		}
@@ -46,7 +47,7 @@ func main() {
 
 	respackIDs, err := listRespacks(respackDir)
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
 
 	log.Println("Loading respacks")
@@ -68,5 +69,14 @@ func main() {
 	router := GetHandlers(respacks)
 
 	log.Println("Starting web server on address", addr)
-	http.ListenAndServe(addr, router)
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
+	log.Fatal(server.ListenAndServe())
 }

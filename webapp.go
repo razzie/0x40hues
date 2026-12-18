@@ -5,14 +5,12 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/go-chi/chi/v5"
 )
 
 //go:embed assets
@@ -44,14 +42,14 @@ func GetHandlers(respacks []*Respack) http.Handler {
 
 	assets, _ := fs.Sub(assets, "assets")
 	fs := http.FileServer(http.FS(assets))
-	r := chi.NewRouter()
+	r := http.NewServeMux()
 
-	r.Get("/css/*", fs.ServeHTTP)
-	r.Get("/js/*", fs.ServeHTTP)
-	r.Get("/fonts/*", fs.ServeHTTP)
-	r.Get("/favicon.ico", fs.ServeHTTP)
+	r.HandleFunc("GET /css/{file}", fs.ServeHTTP)
+	r.HandleFunc("GET /js/{file}", fs.ServeHTTP)
+	r.HandleFunc("GET /fonts/{file}", fs.ServeHTTP)
+	r.HandleFunc("GET /favicon.ico", fs.ServeHTTP)
 
-	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		search := r.URL.Query().Get("search")
 		respacks := filterRespacks(respacks, search)
 		respacksT(w, r, &respacksView{
@@ -81,31 +79,41 @@ func GetHandlers(respacks []*Respack) http.Handler {
 		})
 	}
 
-	r.Get("/{respacks}/", func(w http.ResponseWriter, r *http.Request) {
-		respacks := strings.Split(chi.URLParam(r, "respacks"), ",")
+	r.HandleFunc("GET /{respacks}/{$}", func(w http.ResponseWriter, r *http.Request) {
+		respacks := strings.Split(r.PathValue("respacks"), ",")
 		renderRespacks(w, r, respacks...)
 	})
 
-	r.Get("/custom/", func(w http.ResponseWriter, r *http.Request) {
+	r.HandleFunc("GET /custom/{$}", func(w http.ResponseWriter, r *http.Request) {
 		respacks := strings.Split(r.URL.Query().Get("packs"), ",")
 		renderRespacks(w, r, respacks...)
 	})
 
-	r.Post("/custom", func(w http.ResponseWriter, r *http.Request) {
-		r.ParseForm()
-		respacks := make([]string, 0, len(r.Form))
-		for respack := range r.Form {
-			respacks = append(respacks, respack)
+	r.HandleFunc("POST /custom", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if err := r.ParseForm(); err != nil || len(r.PostForm) == 0 {
+			http.Error(w, "Invalid selection", http.StatusBadRequest)
+			return
 		}
+		respacks := make([]string, 0, len(r.PostForm))
+		for id := range r.PostForm {
+			if respackMap[id] == nil || strings.ContainsAny(id, ",/") {
+				http.Error(w, "Unknown respack", http.StatusBadRequest)
+				return
+			}
+			respacks = append(respacks, url.PathEscape(id))
+		}
+		sort.Strings(respacks)
 		http.Redirect(w, r, "/"+strings.Join(respacks, ",")+"/", http.StatusSeeOther)
 	})
 
-	r.Get("/respacks/{respack}/*", func(w http.ResponseWriter, r *http.Request) {
-		respackID := chi.URLParam(r, "respack")
+	r.HandleFunc("GET /respacks/{respack}/{filename}", func(w http.ResponseWriter, r *http.Request) {
+		respackID := r.PathValue("respack")
 		if respack, ok := respackMap[respackID]; ok {
-			filename, err := url.QueryUnescape(chi.URLParam(r, "*"))
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+			filename := r.PathValue("filename")
+			contentType := resourceTypes[strings.ToLower(filepath.Ext(filename))]
+			if contentType == "" {
+				http.NotFound(w, r)
 				return
 			}
 			f, err := respack.Open(filename)
@@ -114,15 +122,15 @@ func GetHandlers(respacks []*Respack) http.Handler {
 				return
 			}
 			defer f.Close()
-			w.Header().Set("Content-Type", mime.TypeByExtension(filepath.Ext(filename)))
+			w.Header().Set("Content-Type", contentType)
 			io.Copy(w, f)
 		} else {
 			http.Error(w, "Not Found", http.StatusNotFound)
 		}
 	})
 
-	r.Get("/respack-info/{respack}/", func(w http.ResponseWriter, r *http.Request) {
-		respackID := chi.URLParam(r, "respack")
+	r.HandleFunc("GET /respack-info/{respack}/{$}", func(w http.ResponseWriter, r *http.Request) {
+		respackID := r.PathValue("respack")
 		if respack, ok := respackMap[respackID]; ok {
 			respackInfoT(w, r, respack)
 		} else {
@@ -130,7 +138,16 @@ func GetHandlers(respacks []*Respack) http.Handler {
 		}
 	})
 
-	return r
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		r.ServeHTTP(w, req)
+	})
+}
+
+var resourceTypes = map[string]string{
+	".xml": "application/xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+	".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
 }
 
 func filterRespacks(respacks []*Respack, query string) (results []*Respack) {
